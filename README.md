@@ -164,23 +164,46 @@ database = "shop"
 # allow_public_key_retrieval = true
 
 [theme]
-bg = "#0C0C0C"      # or "transparent"
+bg = "default"     # the terminal's background, or "transparent" with hex colours
+fg = "default"     # the terminal's text colour
+border = "default"
+success = "green"
+danger = "red"
+warning = "yellow" # the primary key icon
+accent = "blue"    # marked rows
+# surface defaults to an opaque bg
+# scrollbar, the scrollbar thumbs blended faintly over the lines, defaults to fg
+
+# JSON in the row view. These are the defaults while bg is a terminal colour.
+# With a hex bg they are #A5D6FF, #79C0FF and #FF7B72 on a dark bg, and
+# #0A3069, #0550AE and #CF222E on a light one (or a dark fg with a transparent bg).
+[theme.syntax]
+string = "green"
+number = "cyan"
+constant = "magenta" # true, false and null
+```
+
+A colour is one of:
+
+- A hex value starting with `#`, such as `#fafafa`, `#fff` or `#fafafaff`.
+- One of the terminal's 16 colours by name: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, or `bright-black` to `bright-white`.
+- A number from `0` to `255` from the terminal's palette, such as `accent = 4`.
+- `"default"`: the terminal's background for `bg` and `surface`, and its text colour for any other key.
+
+By default mensa uses the terminal's colours, so it follows the terminal's colour scheme. A theme that sets any key to a hex colour fills the rest from Midnight, the default before 0.3.3:
+
+```toml
+[theme]
+bg = "#0C0C0C"
 fg = "#fafafa"
 border = "#d4d4d4"
 success = "#16a34a"
 danger = "#dc2626"
-warning = "#eab308"  # the primary key icon, #a16207 by default on a light bg
-accent = "#0369a1"  # marked rows
-# surface defaults to an opaque bg
-# scrollbar, the scrollbar thumbs blended faintly over the lines, defaults to fg
-
-# JSON in the row view. These are the defaults on a dark bg, and
-# #0A3069, #0550AE and #CF222E on a light one (or a dark fg with a transparent bg).
-[theme.syntax]
-string = "#A5D6FF"
-number = "#79C0FF"
-constant = "#FF7B72" # true, false and null
+warning = "#eab308" # #a16207 on a light bg
+accent = "#0369a1"
 ```
+
+Hover, selection and marked rows blend these colours, so mensa asks the terminal for its colours once at start, waiting at most half a second. A terminal that doesn't answer gets the standard xterm colours for the blends. Themes of only hex colours skip the question. Invalid colours and unknown keys are written to the error log, and fall back to the default.
 
 Passwords are stored in plain text, so keep the config readable only by you (`chmod 600`).
 

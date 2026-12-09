@@ -28,6 +28,9 @@ export class DatabaseScreen {
 				flexGrow: 1,
 				flexShrink: 1,
 				width: "auto",
+				// Above the row view and editor, so the grid's scrollbar on the line
+				// beside it, or on the window's right border, takes its clicks.
+				zIndex: 1,
 				// A click anywhere in the tabs, rows or query focuses the rows,
 				// while a tab shows some.
 				onMouseDown: (): void => {

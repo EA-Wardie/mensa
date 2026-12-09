@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.3
+
+### Added
+
+- Theme colours can be the terminal's own colours: one of the 16 ANSI colours by name, such as `blue` or `bright-black`, a palette number from `0` to `255`, or `"default"` for the terminal's background (`bg` and `surface`) or text colour (every other key). Hex colours work as before.
+
+### Changed
+
+- The default theme uses the terminal's colours: its default background and text colours, `green` for `success`, `red` for `danger`, `yellow` for `warning` and `blue` for `accent`. JSON in the row view uses `green` strings, `cyan` numbers and `magenta` constants, unless `bg` is a hex colour. The previous default theme is in the README as Midnight.
+- When the theme uses terminal colours, mensa asks the terminal for its palette once at start, waiting at most half a second, so hover, selection and marked rows blend its real colours. A terminal that doesn't answer gets the standard xterm colours for the blends. Themes of only hex colours skip the question.
+- A theme that sets any key to a hex colour fills the keys it leaves out from Midnight, so a partial hex theme looks the same as before.
+- Hex colours must start with `#`. Without it, a mistyped colour such as `"bad"` was read as `#bbaadd`. It's now invalid and written to the error log.
+
+### Fixed
+
+- Dragging the grid's vertical scrollbar works again. The empty row view and editor boxes on the window's right border, or the open view or editor beside the grid, took its clicks.
+
+### Internal
+
+- `lib/config.ts` parses theme colours into `ColorSpec`s when it loads, and `theme` is built by the new `loadTheme()`, which `makeApp` awaits before building the UI. Palette colours use `RGBA.fromIndex`, and `"default"` uses `RGBA.defaultForeground` and `RGBA.defaultBackground`, with the terminal's answer as their RGB value for blending. `active` is a plain RGB copy of `fg`, since it's drawn as a background. The palette question is cut off after 500ms with `Promise.race`, since OpenTUI's own timeout doesn't cover all of its waiting.
+- `Button` and `RuleScrollBar` build their colours when used instead of when their modules load, since the theme doesn't exist yet then.
+
 ## 0.3.2
 
 ### Added

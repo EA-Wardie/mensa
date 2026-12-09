@@ -1,5 +1,11 @@
 import { resolve } from "node:path";
-import { parseColor, RGBA } from "@opentui/core";
+import {
+	type CliRenderer,
+	parseColor,
+	RGBA,
+	type TerminalColors,
+	type ThemeMode,
+} from "@opentui/core";
 import {
 	CONNECTION_DOT,
 	DEFAULT_DOUBLE_CLICK_TIMEOUT,
@@ -445,7 +451,38 @@ export function describeConnection(connection: ConnectionConfig): string {
 }
 
 const COLOR_PATTERN: RegExp =
-	/^#?([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+	/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+// The terminal's 16 ANSI colours, by their palette index.
+const ANSI_NAMES: readonly string[] = [
+	"black",
+	"red",
+	"green",
+	"yellow",
+	"blue",
+	"magenta",
+	"cyan",
+	"white",
+	"bright-black",
+	"bright-red",
+	"bright-green",
+	"bright-yellow",
+	"bright-blue",
+	"bright-magenta",
+	"bright-cyan",
+	"bright-white",
+];
+
+// A theme colour as configured: a fixed colour, a terminal palette index, or
+// the terminal's default colour. Resolved once the terminal has answered.
+type ColorSpec =
+	| { kind: "rgb"; rgba: RGBA }
+	| { kind: "index"; index: number }
+	| { kind: "default" };
+
+// Which of the terminal's defaults "default" means: its text colour drawn as
+// such (fg), its background (bg), or a plain copy of its text colour (color).
+type ColorRole = "fg" | "bg" | "color";
 
 const BLACK: RGBA = RGBA.fromValues(0, 0, 0, 1);
 
@@ -453,14 +490,40 @@ const WHITE: RGBA = RGBA.fromValues(1, 1, 1, 1);
 
 const TRANSPARENT: RGBA = RGBA.fromValues(0, 0, 0, 0);
 
-const defaultTheme: Record<BaseColorKey, string> = {
-	bg: "#0C0C0C",
-	fg: "#fafafa",
-	border: "#d4d4d4",
-	success: "#16a34a",
-	danger: "#dc2626",
-	warning: "#eab308",
-	accent: "#0369a1",
+function hex(value: string): ColorSpec {
+	return { kind: "rgb", rgba: parseColor(value) };
+}
+
+function ansi(index: number): ColorSpec {
+	return { kind: "index", index };
+}
+
+// The default theme: the terminal's own colours.
+const ANSI_THEME: Record<BaseColorKey, ColorSpec> = {
+	bg: { kind: "default" },
+	fg: { kind: "default" },
+	border: { kind: "default" },
+	success: ansi(2),
+	danger: ansi(1),
+	warning: ansi(3),
+	accent: ansi(4),
+};
+
+// Midnight, the default before 0.3.3, which fills in a theme of hex colours.
+const HEX_THEME: Record<BaseColorKey, ColorSpec> = {
+	bg: hex("#0C0C0C"),
+	fg: hex("#fafafa"),
+	border: hex("#d4d4d4"),
+	success: hex("#16a34a"),
+	danger: hex("#dc2626"),
+	warning: hex("#eab308"),
+	accent: hex("#0369a1"),
+};
+
+const ANSI_SYNTAX: Record<SyntaxKey, ColorSpec> = {
+	string: ansi(2),
+	number: ansi(6),
+	constant: ansi(5),
 };
 
 // GitHub's highlighting colours, for a dark and a light background.
@@ -479,20 +542,47 @@ const LIGHT_SYNTAX: Record<SyntaxKey, string> = {
 // The default warning on a light background, where the yellow is hard to see.
 const LIGHT_WARNING: string = "#a16207";
 
-function isValidColor(value: unknown): value is string {
-	return (
-		typeof value === "string" &&
-		(value.toLowerCase() === "transparent" || COLOR_PATTERN.test(value))
-	);
+const PALETTE_TIMEOUT: number = 500;
+
+function toColorSpec(value: unknown): ColorSpec | undefined {
+	if (typeof value === "number") {
+		return Number.isInteger(value) && value >= 0 && value <= 255
+			? ansi(value)
+			: undefined;
+	}
+
+	if (typeof value !== "string") {
+		return undefined;
+	}
+
+	const name: string = value.toLowerCase();
+
+	if (name === "default") {
+		return { kind: "default" };
+	}
+
+	const index: number = ANSI_NAMES.indexOf(name);
+
+	if (index !== -1) {
+		return ansi(index);
+	}
+
+	if (name === "transparent" || COLOR_PATTERN.test(value)) {
+		return { kind: "rgb", rgba: parseColor(value) };
+	}
+
+	return undefined;
 }
 
-function parseThemeColor(key: string, value: unknown): RGBA | undefined {
+function parseThemeColor(key: string, value: unknown): ColorSpec | undefined {
 	if (value === undefined) {
 		return undefined;
 	}
 
-	if (isValidColor(value)) {
-		return parseColor(value);
+	const spec: ColorSpec | undefined = toColorSpec(value);
+
+	if (spec) {
+		return spec;
 	}
 
 	logError(new Error(`Invalid color for "${key}": ${String(value)}`));
@@ -502,6 +592,11 @@ function parseThemeColor(key: string, value: unknown): RGBA | undefined {
 
 export function withAlpha(color: RGBA, alpha: number): RGBA {
 	return RGBA.fromValues(color.r, color.g, color.b, alpha);
+}
+
+// A plain RGB copy of a terminal colour, for where it's drawn as a background.
+function toRgb(color: RGBA): RGBA {
+	return withAlpha(color, color.a);
 }
 
 // The colour seen when top is drawn at alpha over an opaque bottom.
@@ -537,8 +632,8 @@ function parseColorTable<K extends string>(
 	keys: readonly K[],
 	// Keys that hold a table of their own, parsed separately.
 	tables: readonly string[] = [],
-): Partial<Record<K, RGBA>> {
-	const colors: Partial<Record<K, RGBA>> = {};
+): Partial<Record<K, ColorSpec>> {
+	const colors: Partial<Record<K, ColorSpec>> = {};
 
 	if (value === undefined) {
 		return colors;
@@ -561,7 +656,10 @@ function parseColorTable<K extends string>(
 			continue;
 		}
 
-		const parsed: RGBA | undefined = parseThemeColor(`${name}.${key}`, color);
+		const parsed: ColorSpec | undefined = parseThemeColor(
+			`${name}.${key}`,
+			color,
+		);
 
 		if (parsed) {
 			colors[key] = parsed;
@@ -571,55 +669,144 @@ function parseColorTable<K extends string>(
 	return colors;
 }
 
-function makeTheme(config: unknown): ThemeType {
-	const colors: Partial<Record<ThemeKey, RGBA>> = parseColorTable(
-		"theme",
-		config,
-		THEME_KEYS,
-		["syntax"],
-	);
-	const syntaxColors: Partial<Record<SyntaxKey, RGBA>> = parseColorTable(
-		"theme.syntax",
-		isTable(config) ? config.syntax : undefined,
-		SYNTAX_KEYS,
-	);
-	const color = (key: BaseColorKey): RGBA =>
-		colors[key] ?? parseColor(defaultTheme[key]);
+const themeSpecs: Partial<Record<ThemeKey, ColorSpec>> = parseColorTable(
+	"theme",
+	userConfig.theme,
+	THEME_KEYS,
+	["syntax"],
+);
 
-	const bg: RGBA = color("bg");
-	const fg: RGBA = color("fg");
+const syntaxSpecs: Partial<Record<SyntaxKey, ColorSpec>> = parseColorTable(
+	"theme.syntax",
+	isTable(userConfig.theme) ? userConfig.theme.syntax : undefined,
+	SYNTAX_KEYS,
+);
+
+// A theme with any hex colour fills the rest from Midnight, so a partial hex
+// theme from before 0.3.3 looks the same.
+const hexTheme: boolean = Object.values(themeSpecs).some(
+	(spec: ColorSpec | undefined): boolean => spec?.kind === "rgb",
+);
+
+const defaultTheme: Record<BaseColorKey, ColorSpec> = hexTheme
+	? HEX_THEME
+	: ANSI_THEME;
+
+function baseSpec(key: BaseColorKey): ColorSpec {
+	return themeSpecs[key] ?? defaultTheme[key];
+}
+
+const ansiSyntax: boolean = baseSpec("bg").kind !== "rgb";
+
+function syntaxSpec(key: SyntaxKey): ColorSpec | undefined {
+	return syntaxSpecs[key] ?? (ansiSyntax ? ANSI_SYNTAX[key] : undefined);
+}
+
+const usedSpecs: ColorSpec[] = [
+	...(Object.keys(defaultTheme) as BaseColorKey[]).map(baseSpec),
+	...(themeSpecs.surface ? [themeSpecs.surface] : []),
+	...(themeSpecs.scrollbar ? [themeSpecs.scrollbar] : []),
+	...SYNTAX_KEYS.flatMap((key: SyntaxKey): ColorSpec[] => {
+		const spec: ColorSpec | undefined = syntaxSpec(key);
+
+		return spec ? [spec] : [];
+	}),
+];
+
+// Only a theme with terminal colours asks the terminal for them.
+const usesPalette: boolean = usedSpecs.some(
+	(spec: ColorSpec): boolean => spec.kind !== "rgb",
+);
+
+const paletteSize: number = usedSpecs.some(
+	(spec: ColorSpec): boolean => spec.kind === "index" && spec.index >= 16,
+)
+	? 256
+	: 16;
+
+function makeTheme(
+	terminal: TerminalColors | null,
+	mode: ThemeMode | null,
+): ThemeType {
+	const light: boolean = mode === "light";
+	const defaultFg: RGBA = parseColor(
+		terminal?.defaultForeground ?? (light ? "#000000" : "#ffffff"),
+	);
+	const defaultBg: RGBA = parseColor(
+		terminal?.defaultBackground ?? (light ? "#ffffff" : "#000000"),
+	);
+
+	// Terminal colours keep the terminal's answer as their RGB value, which
+	// blends and withAlpha use. Without one, OpenTUI uses the xterm colours.
+	function resolve(spec: ColorSpec, role: ColorRole): RGBA {
+		switch (spec.kind) {
+			case "rgb":
+				return spec.rgba;
+			case "index":
+				return RGBA.fromIndex(
+					spec.index,
+					terminal?.palette[spec.index] ?? undefined,
+				);
+			case "default":
+				if (role === "bg") {
+					return RGBA.defaultBackground(defaultBg);
+				}
+
+				return role === "fg" ? RGBA.defaultForeground(defaultFg) : defaultFg;
+		}
+	}
+
+	function color(key: BaseColorKey, role: ColorRole = "color"): RGBA {
+		return resolve(baseSpec(key), role);
+	}
+
+	const bg: RGBA = color("bg", "bg");
+	const fg: RGBA = color("fg", "fg");
 	const success: RGBA = color("success");
 	const danger: RGBA = color("danger");
+	const accent: RGBA = color("accent");
 	const transparent: boolean = bg.a === 0;
 	const dark: boolean = transparent ? isLight(fg) : !isLight(bg);
 	const fallback: RGBA = dark ? BLACK : WHITE;
 	const opaqueBg: RGBA = transparent ? fallback : withAlpha(bg, 1);
 	const palette: Record<SyntaxKey, string> = dark ? DARK_SYNTAX : LIGHT_SYNTAX;
-	const syntax = (key: SyntaxKey): RGBA =>
-		syntaxColors[key] ?? parseColor(palette[key]);
 
-	const accent: RGBA = color("accent");
+	function syntax(key: SyntaxKey): RGBA {
+		const spec: ColorSpec | undefined = syntaxSpec(key);
+
+		return spec ? resolve(spec, "color") : parseColor(palette[key]);
+	}
+
+	// Midnight's yellow is hard to see on a light background.
+	const warning: RGBA =
+		themeSpecs.warning || !hexTheme || dark
+			? color("warning")
+			: parseColor(LIGHT_WARNING);
 
 	return {
 		bg,
-		surface: colors.surface ?? opaqueBg,
+		surface: themeSpecs.surface
+			? resolve(themeSpecs.surface, "bg")
+			: bg.a === 1
+				? bg
+				: opaqueBg,
 		fg,
 		fg_inverse: opaqueBg,
 		muted: withAlpha(fg, 0.75),
 		muted_opaque: blend(fg, opaqueBg, 0.75),
-		border: color("border"),
+		border: color("border", "fg"),
 		hover: withAlpha(fg, 0.25),
 		selected: withAlpha(fg, 0.75),
 		selected_unfocused: withAlpha(fg, 0.4),
-		active: fg,
+		active: toRgb(fg),
 		pressed: withAlpha(fg, 0.75),
 		input_bg: withAlpha(fg, 0.25),
 		input_focused_bg: withAlpha(fg, 0.4),
 		transparent: TRANSPARENT,
 		scrollbar_thumb: withAlpha(fg, 0.5),
 		scrollbar_track: TRANSPARENT,
-		scrollbar: colors.scrollbar ?? fg,
-		accent: accent,
+		scrollbar: themeSpecs.scrollbar ? resolve(themeSpecs.scrollbar, "fg") : fg,
+		accent,
 		marked: withAlpha(accent, 0.25),
 		marked_selected: withAlpha(accent, 0.75),
 		marked_selected_unfocused: withAlpha(accent, 0.5),
@@ -627,8 +814,7 @@ function makeTheme(config: unknown): ThemeType {
 		success_pressed: withAlpha(success, 0.75),
 		danger,
 		danger_pressed: withAlpha(danger, 0.75),
-		warning:
-			colors.warning ?? parseColor(dark ? defaultTheme.warning : LIGHT_WARNING),
+		warning,
 		syntax: {
 			string: syntax("string"),
 			number: syntax("number"),
@@ -637,7 +823,46 @@ function makeTheme(config: unknown): ThemeType {
 	};
 }
 
-export const theme: ThemeType = makeTheme(userConfig.theme);
+// OpenTUI's own timeout doesn't cover its support probe or its wait for tmux's
+// version, so the question is cut off here too.
+function queryPalette(renderer: CliRenderer): Promise<TerminalColors | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout: Promise<null> = new Promise(
+		(resolve: (value: null) => void): void => {
+			timer = setTimeout((): void => resolve(null), PALETTE_TIMEOUT);
+		},
+	);
+
+	return Promise.race([
+		renderer.getPalette({ size: paletteSize, timeout: PALETTE_TIMEOUT }),
+		timeout,
+	])
+		.catch((error: unknown): null => {
+			logError(error);
+
+			return null;
+		})
+		.finally((): void => {
+			clearTimeout(timer);
+		});
+}
+
+// Set by loadTheme before the UI is built.
+export let theme: ThemeType;
+
+export async function loadTheme(renderer: CliRenderer): Promise<void> {
+	const terminal: TerminalColors | null = usesPalette
+		? await queryPalette(renderer)
+		: null;
+
+	try {
+		theme = makeTheme(terminal, renderer.themeMode);
+	} catch (error) {
+		logError(error);
+
+		theme = makeTheme(null, renderer.themeMode);
+	}
+}
 
 // The dot before a connection's name: the danger colour for production, and
 // otherwise grey, or the selected row's text colour, since grey is lost on its

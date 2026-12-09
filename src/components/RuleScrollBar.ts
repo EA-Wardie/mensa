@@ -21,8 +21,17 @@ interface Options extends core.RenderableOptions<RuleScrollBar> {
 
 // The thumb while it's in use, and faded while it isn't. Neither is opaque,
 // since an opaque fill would clear the rule's glyphs.
-const ACTIVE: core.RGBA = withAlpha(theme.scrollbar, THUMB_ACTIVE_ALPHA);
-const IDLE: core.RGBA = withAlpha(theme.scrollbar, THUMB_IDLE_ALPHA);
+// Built on first use, since the theme is made after this module loads.
+let thumbColors: { active: core.RGBA; idle: core.RGBA } | undefined;
+
+function thumbColor(active: boolean): core.RGBA {
+	thumbColors ??= {
+		active: withAlpha(theme.scrollbar, THUMB_ACTIVE_ALPHA),
+		idle: withAlpha(theme.scrollbar, THUMB_IDLE_ALPHA),
+	};
+
+	return active ? thumbColors.active : thumbColors.idle;
+}
 
 interface Thumb {
 	start: number;
@@ -201,7 +210,7 @@ export class RuleScrollBar extends core.Renderable {
 			this.screenY + (this._vertical ? thumb.start : 0),
 			this._vertical ? 1 : thumb.length,
 			this._vertical ? thumb.length : 1,
-			this.active ? ACTIVE : IDLE,
+			thumbColor(this.active),
 		);
 	}
 
